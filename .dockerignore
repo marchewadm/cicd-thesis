@@ -1,0 +1,17 @@
+.git
+.github
+.workspace
+.venv
+.env
+.env.*
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.py[cod]
+.coverage
+AGENTS.md
+docs
+scripts
+terraform
+tests
+README.md
