@@ -25,6 +25,10 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 *.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
+*.tfbackend
 !*.tfvars.example
 
 .vscode/
