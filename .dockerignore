@@ -13,4 +13,5 @@ docs
 scripts
 terraform
 tests
-README.md
+**/*.[mM][dD]
+!README.md
