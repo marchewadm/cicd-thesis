@@ -1,0 +1,188 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  application-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Check tool versions
+        run: |
+          uv --version
+          uv python find 3.12
+          docker version
+
+      - name: Validate application
+        run: |
+          uv sync --locked
+          uv run python --version
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run pytest
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+
+      - name: Check Dockerfile
+        run: |
+          docker buildx version
+          docker buildx build --check --platform linux/amd64 .
+
+      - name: Build OCI archive once
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=mode=min \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --output "type=oci,dest=${RUNNER_TEMP}/image.oci.tar" .
+
+      - name: Verify OCI archive
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import tarfile
+
+          archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / "image.oci.tar"
+          checksum = hashlib.file_digest(archive.open("rb"), "sha256").hexdigest()
+          with tarfile.open(archive) as contents:
+              def read_json(path):
+                  entry = contents.extractfile(path)
+                  assert entry is not None, path
+                  return json.load(entry)
+
+              root = read_json("index.json")
+              assert root["mediaType"] == "application/vnd.oci.image.index.v1+json"
+              assert len(root["manifests"]) == 1
+              index_digest = root["manifests"][0]["digest"]
+              index = read_json(f"blobs/sha256/{index_digest.split(':')[1]}")
+              manifests = index["manifests"]
+              platform = [item for item in manifests if item.get("platform") == {"os": "linux", "architecture": "amd64"}]
+              assert len(platform) == 1
+              platform_digest = platform[0]["digest"]
+              attestations = [
+                  item for item in manifests
+                  if item.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
+                  and item["annotations"].get("vnd.docker.reference.digest") == platform_digest
+              ]
+              assert len(attestations) == 1
+              attestation_digest = attestations[0]["digest"]
+              manifest = read_json(f"blobs/sha256/{platform_digest.split(':')[1]}")
+              config_digest = manifest["config"]["digest"]
+              config = read_json(f"blobs/sha256/{config_digest.split(':')[1]}")
+              assert config["config"]["Labels"]["org.opencontainers.image.revision"] == os.environ["GITHUB_SHA"]
+              for digest in (index_digest, platform_digest, attestation_digest, config_digest):
+                  name = f"blobs/sha256/{digest.split(':')[1]}"
+                  entry = contents.extractfile(name)
+                  assert entry is not None, name
+                  assert hashlib.sha256(entry.read()).hexdigest() == digest.split(":")[1]
+
+          (archive.parent / "image.oci.tar.sha256").write_text(f"{checksum}  image.oci.tar\n")
+          print(f"archive_sha256={checksum}")
+          print(f"index_digest={index_digest}")
+          print(f"platform_digest={platform_digest}")
+          print(f"attestation_digest={attestation_digest}")
+          PY
+          cd "${RUNNER_TEMP}"
+          sha256sum --check image.oci.tar.sha256
+
+      - name: Import and test the same archive
+        shell: bash
+        run: |
+          docker run --rm --name cicd-thesis-ci-skopeo \
+            -v "${RUNNER_TEMP}:/work" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            quay.io/skopeo/stable@sha256:9ce297b1309340cb31cf4cd7529a638b912da0bbe30894e210dbf9aae9d8a5d5 \
+            copy --override-arch amd64 \
+            oci-archive:/work/image.oci.tar docker-daemon:cicd-thesis-ci:tested
+          docker run -d --name cicd-thesis-ci-test -p 127.0.0.1::8000 \
+            -e "GIT_SHA=${GITHUB_SHA}" cicd-thesis-ci:tested
+          port="$(docker port cicd-thesis-ci-test 8000/tcp | head -n 1 | sed 's/.*://')"
+          for attempt in {1..20}; do
+            if curl --fail --silent --show-error "http://127.0.0.1:${port}/health" > "${RUNNER_TEMP}/health.json"; then
+              break
+            fi
+            sleep 1
+          done
+          export TEST_PORT="${port}"
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.request
+
+          temporary = pathlib.Path(os.environ["RUNNER_TEMP"])
+          assert json.loads((temporary / "health.json").read_text())["status"] == "ok"
+          port = os.environ["TEST_PORT"]
+          with urllib.request.urlopen(f"http://127.0.0.1:{port}/version", timeout=5) as response:
+              assert response.status == 200
+              version = json.load(response)
+          assert version["git_sha"] == os.environ["GITHUB_SHA"]
+          print("health and version passed")
+          PY
+
+      - name: Upload verified image for main
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-oci-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/image.oci.tar
+            ${{ runner.temp }}/image.oci.tar.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove temporary containers and image
+        if: ${{ always() }}
+        run: |
+          docker rm -f cicd-thesis-ci-test 2>/dev/null || true
+          docker rm -f cicd-thesis-ci-skopeo 2>/dev/null || true
+          docker image rm cicd-thesis-ci:tested 2>/dev/null || true
+
+  terraform-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Validate all Terraform roots without AWS
+        shell: bash
+        run: |
+          terraform version
+          for root in terraform/bootstrap terraform/environments/dev/base terraform/environments/dev/application; do
+            terraform -chdir="${root}" fmt -check -recursive
+            terraform -chdir="${root}" init -backend=false -lockfile=readonly -input=false
+            terraform -chdir="${root}" validate
+          done
