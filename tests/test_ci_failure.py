@@ -1,2 +1,2 @@
 def test_ci_failure() -> None:
-    assert undefined_ci_value
+    assert 1 == 2
