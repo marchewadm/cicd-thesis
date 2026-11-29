@@ -23,7 +23,7 @@ data "aws_iam_policy_document" "github_cd_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:marchewadm/cicd-thesis:ref:refs/heads/main"]
+      values   = ["repo:marchewadm@23455210/cicd-thesis@1467878073:ref:refs/heads/main"]
     }
   }
 }
