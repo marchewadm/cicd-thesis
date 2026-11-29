@@ -3,9 +3,12 @@
 import argparse
 import copy
 import hashlib
+import io
 import json
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -163,6 +166,7 @@ def test_checksum_fails_before_apply(
         plan_file=plan,
         action="apply",
         sha256="0" * 64,
+        confirm_plan_sha256="0" * 64,
     )
     with pytest.raises(ValueError, match="checksum"):
         lifecycle.execute("destroy", args)
@@ -207,6 +211,7 @@ def test_destroy_override_is_removed_after_failure(
         plan_file=module / ".terraform" / "plan.tfplan",
         action="plan",
         state_bucket_name="state-bucket",
+        confirm_plan_sha256=None,
     )
     with pytest.raises(RuntimeError, match="injected failure"):
         lifecycle.execute("destroy", args)
@@ -255,7 +260,173 @@ def test_destroy_plan_uses_temporary_override(
         plan_file=module / ".terraform" / "plan.tfplan",
         action="plan",
         state_bucket_name="state-bucket",
+        confirm_plan_sha256=None,
     )
     assert lifecycle.execute("destroy", args)["mode"] == "destroy"
     assert any("-destroy" in command for command in calls)
     assert not lifecycle.OVERRIDE.exists()
+
+
+def test_child_processes_do_not_inherit_operator_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = {}
+
+    def fake_subprocess_run(
+        *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess:
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(args, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", fake_subprocess_run)
+    assert lifecycle.run("gh", "api", "example") == "ok"
+    assert captured["stdin"] == subprocess.DEVNULL
+
+
+def test_interactive_confirmation_accepts_exact_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sha = "a" * 64
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda prompt: sha)
+    lifecycle.confirm_plan(sha, None)
+
+
+def test_interactive_confirmation_reaches_only_mock_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch)
+    args.confirm_plan_sha256 = None
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda prompt: args.sha256)
+    assert lifecycle.execute("destroy", args)["applied"] is True
+    assert calls == ["apply"]
+
+
+@pytest.mark.parametrize("mode", ["destroy", "recreate"])
+def test_noninteractive_confirmation_reaches_only_mock_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch, mode)
+    monkeypatch.setattr(
+        "builtins.input", lambda prompt: pytest.fail("Interactive input must not run")
+    )
+    assert lifecycle.execute(mode, args)["applied"] is True
+    assert calls == ["apply"]
+
+
+def prepared_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str = "destroy"
+) -> tuple[argparse.Namespace, list[str], Path]:
+    module = tmp_path / "application"
+    (module / ".terraform").mkdir(parents=True)
+    plan = module / ".terraform" / "plan.tfplan"
+    plan.write_bytes(b"saved plan")
+    sha = hashlib.sha256(plan.read_bytes()).hexdigest()
+    selected, protected = registry_data()
+    paths = write_registries(tmp_path, selected, protected)
+    monkeypatch.setattr(lifecycle, "MODULE", module)
+    monkeypatch.setattr(lifecycle, "OVERRIDE", module / "destroy_override.tf")
+    monkeypatch.setattr(lifecycle, "verify_cd_lock", lambda: None)
+    monkeypatch.setattr(lifecycle, "verify_aws", lambda *args: None)
+    monkeypatch.setattr(
+        lifecycle,
+        "state_addresses",
+        lambda env: lifecycle.ADDRESSES if mode == "destroy" else set(),
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "inspect_plan",
+        lambda plan, mode, env: {"mode": mode, "sha256": sha},
+    )
+    calls = []
+
+    def fake_run(*command: str, **kwargs: object) -> str:
+        if command[:2] == ("git", "status"):
+            return ""
+        if "apply" in command:
+            calls.append("apply")
+            return ""
+        pytest.fail("Unexpected command")
+
+    monkeypatch.setattr(lifecycle, "run", fake_run)
+    args = argparse.Namespace(
+        profile="thesis-dev",
+        region="eu-north-1",
+        environment="dev",
+        recreate_registry=paths[0],
+        protected_registry=paths[1],
+        plan_file=plan,
+        action="apply",
+        sha256=sha,
+        confirm_plan_sha256=sha,
+        execute_reviewed_plan=True,
+    )
+    return args, calls, plan
+
+
+@pytest.mark.parametrize("operator_stdin", [io.StringIO(), None])
+def test_no_interactive_stdin_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_stdin: io.StringIO | None
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch)
+    args.confirm_plan_sha256 = None
+    monkeypatch.setattr(sys, "stdin", operator_stdin)
+    with pytest.raises(ValueError, match="Interactive stdin is unavailable"):
+        lifecycle.execute("destroy", args)
+    assert calls == []
+
+
+@pytest.mark.parametrize("failure", [EOFError, KeyboardInterrupt])
+def test_interrupted_interactive_confirmation_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch)
+    args.confirm_plan_sha256 = None
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    def interrupted(prompt: str) -> str:
+        raise failure
+
+    monkeypatch.setattr("builtins.input", interrupted)
+    with pytest.raises(ValueError, match="interrupted"):
+        lifecycle.execute("destroy", args)
+    assert calls == []
+
+
+def test_empty_interactive_confirmation_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch)
+    args.confirm_plan_sha256 = None
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    with pytest.raises(ValueError, match="full SHA-256"):
+        lifecycle.execute("destroy", args)
+    assert calls == []
+
+
+@pytest.mark.parametrize("confirmation", ["", "a" * 63, "b" * 64])
+def test_invalid_noninteractive_confirmation_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmation: str
+) -> None:
+    args, calls, _ = prepared_apply(tmp_path, monkeypatch)
+    args.confirm_plan_sha256 = confirmation
+    with pytest.raises(ValueError, match="confirmation"):
+        lifecycle.execute("destroy", args)
+    assert calls == []
+
+
+def test_changed_plan_after_confirmation_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, calls, plan = prepared_apply(tmp_path, monkeypatch)
+
+    def change_plan(expected: str, supplied: str) -> None:
+        assert expected == supplied == args.sha256
+        plan.write_bytes(b"modified after confirmation")
+
+    monkeypatch.setattr(lifecycle, "confirm_plan", change_plan)
+    with pytest.raises(ValueError, match="changed after confirmation"):
+        lifecycle.execute("destroy", args)
+    assert calls == []

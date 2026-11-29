@@ -34,7 +34,13 @@ OVERRIDE_TEXT = """resource "aws_ecs_service" "app" {
 
 def run(*command: str, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(
-        command, cwd=ROOT, env=env, text=True, capture_output=True, check=False
+        command,
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        check=False,
     )
     if result.returncode:
         raise RuntimeError(f"Command failed: {command[0]} {command[1]}")
@@ -261,6 +267,24 @@ def make_env(profile: str, region: str, environment: str) -> dict[str, str]:
     }
 
 
+def confirm_plan(expected_sha256: str, supplied_sha256: str | None) -> None:
+    if supplied_sha256 is None:
+        if sys.stdin is None or not sys.stdin.isatty():
+            raise ValueError(
+                "Interactive stdin is unavailable; provide --confirm-plan-sha256"
+            )
+        try:
+            supplied_sha256 = input(
+                f"Type {expected_sha256} to execute the reviewed plan: "
+            ).strip()
+        except (EOFError, KeyboardInterrupt) as error:
+            raise ValueError("Plan confirmation was interrupted") from error
+    if not re.fullmatch(r"[0-9a-f]{64}", supplied_sha256):
+        raise ValueError("A full SHA-256 plan confirmation is required")
+    if supplied_sha256 != expected_sha256:
+        raise ValueError("Plan confirmation does not match the reviewed plan")
+
+
 def execute(mode: str, args: argparse.Namespace) -> dict:
     env = make_env(args.profile, args.region, args.environment)
     selected = validate_registry(args.recreate_registry, args.protected_registry)
@@ -287,6 +311,8 @@ def execute(mode: str, args: argparse.Namespace) -> dict:
     if state_addresses(env) != expected_state:
         raise ValueError("Application state drift")
     if args.action == "plan":
+        if args.confirm_plan_sha256 is not None:
+            raise ValueError("Plan confirmation applies only to saved-plan execution")
         if plan.exists():
             raise ValueError("Plan file already exists")
         variables = (
@@ -326,11 +352,9 @@ def execute(mode: str, args: argparse.Namespace) -> dict:
     summary = inspect_plan(plan, mode, env)
     if summary["sha256"] != args.sha256 or not args.execute_reviewed_plan:
         raise ValueError("Explicit reviewed-plan execution flag is required")
-    if (
-        input(f"Type {args.sha256} to execute the reviewed {mode} plan: ").strip()
-        != args.sha256
-    ):
-        raise ValueError("Plan execution was not confirmed")
+    confirm_plan(args.sha256, args.confirm_plan_sha256)
+    if hashlib.sha256(plan.read_bytes()).hexdigest() != args.sha256:
+        raise ValueError("Saved plan checksum changed after confirmation")
     run("terraform", f"-chdir={MODULE}", "apply", "-input=false", str(plan), env=env)
     return {**summary, "applied": True}
 
@@ -354,6 +378,7 @@ def main(mode: str) -> int:
     )
     parser.add_argument("--state-bucket-name")
     parser.add_argument("--sha256")
+    parser.add_argument("--confirm-plan-sha256")
     parser.add_argument("--execute-reviewed-plan", action="store_true")
     args = parser.parse_args()
     try:
