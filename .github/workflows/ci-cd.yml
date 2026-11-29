@@ -252,7 +252,7 @@ jobs:
           expected = {
               "iss": "https://token.actions.githubusercontent.com",
               "aud": "sts.amazonaws.com",
-              "sub": "repo:marchewadm/cicd-thesis:ref:refs/heads/main",
+              "sub": "repo:marchewadm@23455210/cicd-thesis@1467878073:ref:refs/heads/main",
           }
           for key in ("iss", "aud", "sub"):
               print(f"OIDC {key}: {observed[key]!r}; matches_trust={observed[key] == expected[key]}", flush=True)
