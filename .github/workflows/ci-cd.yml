@@ -186,3 +186,16 @@ jobs:
             terraform -chdir="${root}" init -backend=false -lockfile=readonly -input=false
             terraform -chdir="${root}" validate
           done
+
+  deploy:
+    needs: [application-ci, terraform-ci]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CD_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: application-deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Keep deployment disabled until the CD implementation is approved
+        run: exit 1
