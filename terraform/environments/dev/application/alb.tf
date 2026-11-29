@@ -1,8 +1,11 @@
 resource "aws_lb" "app" {
-  name                       = "cicd-thesis-dev"
-  internal                   = false
-  load_balancer_type         = "application"
-  security_groups            = [data.terraform_remote_state.base.outputs.alb_security_group_id]
+  name               = "cicd-thesis-dev"
+  internal           = false
+  load_balancer_type = "application"
+  security_groups = [
+    data.terraform_remote_state.base.outputs.alb_security_group_id,
+    data.terraform_remote_state.base.outputs.smoke_security_group_id,
+  ]
   subnets                    = data.terraform_remote_state.base.outputs.public_subnet_ids
   drop_invalid_header_fields = true
 }
