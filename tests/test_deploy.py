@@ -1,0 +1,166 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import deploy  # noqa: E402
+
+SHA = "a" * 40
+OTHER_SHA = "b" * 40
+DIGEST = "sha256:" + "c" * 64
+
+
+def definition(sha: str = SHA, image: str = DIGEST) -> dict:
+    return {
+        "family": deploy.NAME,
+        "cpu": "256",
+        "memory": "512",
+        "containerDefinitions": [
+            {
+                "name": "app",
+                "image": f"repo@{image}",
+                "environment": [
+                    {"name": "APP_ENV", "value": "dev"},
+                    {"name": "GIT_SHA", "value": sha},
+                ],
+            }
+        ],
+    }
+
+
+def test_normalized_definition_ignores_only_release_fields() -> None:
+    first = definition()
+    second = definition(OTHER_SHA, "sha256:" + "d" * 64)
+    assert deploy.normalized_td(first) == deploy.normalized_td(second)
+    second["cpu"] = "512"
+    assert deploy.normalized_td(first) != deploy.normalized_td(second)
+
+
+def test_stale_sha_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deploy, "github_json", lambda _: {"commit": {"sha": OTHER_SHA}})
+    with pytest.raises(ValueError, match="no longer current"):
+        deploy.assert_current_sha(SHA)
+
+
+def test_existing_tag_with_different_digest_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        deploy, "image_detail", lambda _: {"imageDigest": "sha256:" + "d" * 64}
+    )
+    with pytest.raises(ValueError, match="another digest"):
+        deploy.publish(
+            tmp_path / "image.oci.tar", SHA, {"index_digest": DIGEST}, "repo"
+        )
+
+
+def test_existing_verified_tag_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(deploy, "image_detail", lambda _: {"imageDigest": DIGEST})
+    monkeypatch.setattr(deploy, "verify_ecr_graph", lambda _: None)
+    assert (
+        deploy.publish(
+            tmp_path / "image.oci.tar", SHA, {"index_digest": DIGEST}, "repo"
+        )
+        == DIGEST
+    )
+
+
+def test_no_application_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deploy, "aws", lambda *args: {"services": []})
+    with pytest.raises(ValueError, match="absent"):
+        deploy.service()
+
+
+def test_incomplete_ecr_graph_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deploy, "aws", lambda *args: {"images": [], "failures": []})
+    digests = {
+        "index_digest": DIGEST,
+        "platform_digest": "sha256:" + "d" * 64,
+        "attestation_digest": "sha256:" + "e" * 64,
+    }
+    with pytest.raises(ValueError, match="incomplete"):
+        deploy.verify_ecr_graph(digests)
+
+
+def test_pull_request_ref_fails_before_aws(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_SHA", SHA)
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
+    monkeypatch.setattr(
+        deploy, "aws", lambda *args: pytest.fail("AWS must not be called")
+    )
+    with pytest.raises(ValueError, match="Unqualified"):
+        deploy.main()
+
+
+def test_rollback_is_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        deploy, "service", lambda: {"deployments": [{"rolloutState": "FAILED"}]}
+    )
+    with pytest.raises(RuntimeError, match="rolled back"):
+        deploy.stable("new-td", DIGEST, DIGEST)
+
+
+def test_smoke_mismatch_still_revokes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setattr(
+        deploy, "smoke_group_and_dns", lambda: ("sg-smoke", "example.test")
+    )
+    clock = iter([0, 1, 121])
+    monkeypatch.setattr(deploy.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(deploy.time, "sleep", lambda _: None)
+
+    class Response:
+        def __init__(self, body: dict | str):
+            self.body = (
+                json.dumps(body).encode() if isinstance(body, dict) else body.encode()
+            )
+            self.status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return self.body
+
+    def urlopen(url, timeout):
+        del timeout
+        if url.startswith("https:"):
+            return Response("8.8.8.8")
+        return Response(
+            {"status": "ok"} if url.endswith("health") else {"git_sha": OTHER_SHA}
+        )
+
+    monkeypatch.setattr(deploy.urllib.request, "urlopen", urlopen)
+    calls = []
+
+    def fake_aws(*args):
+        calls.append(args)
+        if args[:2] == ("lambda", "invoke"):
+            (tmp_path / "smoke-gate.json").write_text(
+                '{"rule_id":"sgr-123","expires_at":123}'
+            )
+            return {"StatusCode": 200}
+        if args[:2] == ("ec2", "describe-security-group-rules"):
+            return {
+                "SecurityGroupRules": []
+                if any(
+                    call[:2] == ("ec2", "revoke-security-group-ingress")
+                    for call in calls
+                )
+                else [{"IsEgress": False, "SecurityGroupRuleId": "sgr-123"}]
+            }
+        return {}
+
+    monkeypatch.setattr(deploy, "aws", fake_aws)
+    with pytest.raises(TimeoutError, match="timed out"):
+        deploy.smoke(SHA, "123")
+    assert any(call[:2] == ("ec2", "revoke-security-group-ingress") for call in calls)
