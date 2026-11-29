@@ -383,7 +383,8 @@ jobs:
           claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
           assert claims["iss"] == "https://token.actions.githubusercontent.com", "Unexpected OIDC issuer"
           assert claims["aud"] == "sts.amazonaws.com", "Unexpected OIDC audience"
-          assert claims["sub"] == f"repo:marchewadm/cicd-thesis:ref:{ref}", "Unexpected OIDC subject"
+          expected_subject = f"repo:marchewadm@23455210/cicd-thesis@1467878073:ref:{ref}"
+          assert claims["sub"] == expected_subject, "Unexpected OIDC subject"
           result = subprocess.run(
               ["aws", "sts", "assume-role-with-web-identity", "--role-arn", os.environ["AWS_ROLE_ARN"],
                "--role-session-name", "oidc-denial-" + os.environ["GITHUB_RUN_ID"],
