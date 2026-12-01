@@ -1,6 +1,6 @@
 """Application configuration loaded from environment variables."""
 
-# Deployment experiment revision: 07
+# Deployment experiment revision: 08
 
 import logging
 import os
