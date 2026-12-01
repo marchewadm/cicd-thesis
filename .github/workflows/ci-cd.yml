@@ -116,7 +116,7 @@ jobs:
           docker run --rm --name cicd-thesis-ci-skopeo \
             -v "${RUNNER_TEMP}:/work" \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            quay.io/skopeo/stable@sha256:9ce297b1309340cb31cf4cd7529a638b912da0bbe30894e210dbf9aae9d8a5d5 \
+            quay.io/skopeo/stable@sha256:99093db6a83ff6fb3b57e348b6f9f7e5100098fa3cb5d9aa23a86099b479e528 \
             copy --override-arch amd64 \
             oci-archive:/work/image.oci.tar docker-daemon:cicd-thesis-ci:tested
           docker run -d --name cicd-thesis-ci-test -p 127.0.0.1::8000 \

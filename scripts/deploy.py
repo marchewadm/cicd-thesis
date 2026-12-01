@@ -10,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 
 from oci_artifact import verify
@@ -17,7 +18,7 @@ from oci_artifact import verify
 REGION = "eu-north-1"
 NAME = "cicd-thesis-dev"
 PARAMETER = "/cicd-thesis/dev/bootstrap-task-definition-arn"
-SKOPEO = "quay.io/skopeo/stable@sha256:9ce297b1309340cb31cf4cd7529a638b912da0bbe30894e210dbf9aae9d8a5d5"
+SKOPEO = "quay.io/skopeo/stable@sha256:99093db6a83ff6fb3b57e348b6f9f7e5100098fa3cb5d9aa23a86099b479e528"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 EXCLUDED_TD = {
     "taskDefinitionArn",
@@ -434,6 +435,7 @@ def smoke(sha: str, run_id: str) -> dict:
                         response.status == 200
                         and json.load(response).get("status") == "ok"
                     )
+                version_requested_at = datetime.now(UTC)
                 with urllib.request.urlopen(
                     f"http://{dns}/version", timeout=5
                 ) as response:
@@ -442,6 +444,28 @@ def smoke(sha: str, run_id: str) -> dict:
                         and json.load(response).get("git_sha") == sha
                     )
                 if health_ok and version_ok:
+                    verified_at = datetime.now(UTC)
+                    try:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "deployment_verified",
+                                    "verified_at_utc": verified_at.isoformat(),
+                                    "sha": sha,
+                                    "run_id": run_id,
+                                    "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+                                    "version_requested_at_utc": (
+                                        version_requested_at.isoformat()
+                                    ),
+                                    "version_http_date": response.getheader("Date"),
+                                },
+                                sort_keys=True,
+                            ),
+                            flush=True,
+                        )
+                    except OSError:
+                        # A missing measurement must not fail the smoke test.
+                        pass
                     return {"rule_id": rule_id, "health": 200, "version_sha": sha}
             except (urllib.error.URLError, ValueError, TimeoutError):
                 pass
