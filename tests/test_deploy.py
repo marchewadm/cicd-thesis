@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +12,10 @@ import deploy  # noqa: E402
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
 DIGEST = "sha256:" + "c" * 64
+
+
+def test_skopeo_image_is_pinned_to_upstream_digest() -> None:
+    assert re.fullmatch(r"quay\.io/skopeo/stable@sha256:[0-9a-f]{64}", deploy.SKOPEO)
 
 
 def definition(sha: str = SHA, image: str = DIGEST) -> dict:
