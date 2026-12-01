@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -104,10 +105,31 @@ def test_rollback_is_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         deploy.stable("new-td", DIGEST, DIGEST)
 
 
-def test_smoke_mismatch_still_revokes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("version_ok", "cleanup_fails", "output_fails"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, False, True),
+    ],
+)
+def test_smoke_telemetry_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    version_ok: bool,
+    cleanup_fails: bool,
+    output_fails: bool,
 ) -> None:
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    if output_fails:
+
+        def unavailable_output(*_args, **_kwargs):
+            raise BrokenPipeError
+
+        monkeypatch.setattr(deploy, "print", unavailable_output, raising=False)
     monkeypatch.setattr(
         deploy, "smoke_group_and_dns", lambda: ("sg-smoke", "example.test")
     )
@@ -131,12 +153,18 @@ def test_smoke_mismatch_still_revokes(
         def read(self):
             return self.body
 
+        def getheader(self, name):
+            assert name == "Date"
+            return "Tue, 01 Dec 2026 12:00:00 GMT"
+
     def urlopen(url, timeout):
         del timeout
         if url.startswith("https:"):
             return Response("8.8.8.8")
         return Response(
-            {"status": "ok"} if url.endswith("health") else {"git_sha": OTHER_SHA}
+            {"status": "ok"}
+            if url.endswith("health")
+            else {"git_sha": SHA if version_ok else OTHER_SHA}
         )
 
     monkeypatch.setattr(deploy.urllib.request, "urlopen", urlopen)
@@ -158,9 +186,37 @@ def test_smoke_mismatch_still_revokes(
                 )
                 else [{"IsEgress": False, "SecurityGroupRuleId": "sgr-123"}]
             }
+        if args[:2] == ("ec2", "revoke-security-group-ingress"):
+            output = capsys.readouterr().out
+            if version_ok and not output_fails:
+                marker = json.loads(output)
+                assert marker["event"] == "deployment_verified"
+                assert (marker["sha"], marker["run_id"], marker["run_attempt"]) == (
+                    SHA,
+                    "123",
+                    "2",
+                )
+                assert marker["version_http_date"] == "Tue, 01 Dec 2026 12:00:00 GMT"
+                assert datetime.fromisoformat(marker["version_requested_at_utc"]) <= (
+                    datetime.fromisoformat(marker["verified_at_utc"])
+                )
+            else:
+                assert not output
+            if cleanup_fails:
+                raise RuntimeError("Revoke failed")
         return {}
 
     monkeypatch.setattr(deploy, "aws", fake_aws)
-    with pytest.raises(TimeoutError, match="timed out"):
-        deploy.smoke(SHA, "123")
+    if cleanup_fails:
+        with pytest.raises(RuntimeError, match="Revoke failed"):
+            deploy.smoke(SHA, "123")
+    elif not version_ok:
+        with pytest.raises(TimeoutError, match="timed out"):
+            deploy.smoke(SHA, "123")
+    else:
+        assert deploy.smoke(SHA, "123") == {
+            "rule_id": "sgr-123",
+            "health": 200,
+            "version_sha": SHA,
+        }
     assert any(call[:2] == ("ec2", "revoke-security-group-ingress") for call in calls)
