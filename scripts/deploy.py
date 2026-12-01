@@ -18,7 +18,7 @@ from oci_artifact import verify
 REGION = "eu-north-1"
 NAME = "cicd-thesis-dev"
 PARAMETER = "/cicd-thesis/dev/bootstrap-task-definition-arn"
-SKOPEO = "quay.io/skopeo/stable@sha256:9ce297b1309340cb31cf4cd7529a638b912da0bbe30894e210dbf9aae9d8a5d5"
+SKOPEO = "quay.io/skopeo/stable@sha256:99093db6a83ff6fb3b57e348b6f9f7e5100098fa3cb5d9aa23a86099b479e528"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 EXCLUDED_TD = {
     "taskDefinitionArn",
