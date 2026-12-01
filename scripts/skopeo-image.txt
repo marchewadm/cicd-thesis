@@ -1,0 +1,1 @@
+quay.io/skopeo/stable@sha256:78646de50bbdb79319ac6c4fbea289a5df30d3b2bc6822c8c1d0f2738d8c4517
