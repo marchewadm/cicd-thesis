@@ -1,6 +1,6 @@
 """Application configuration loaded from environment variables."""
 
-# Experiment release marker: amber
+# Experiment release marker: cobalt
 
 import logging
 import os
