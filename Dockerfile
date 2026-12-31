@@ -13,8 +13,6 @@ COPY app ./app
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
-ENV APP_READY=false
-
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

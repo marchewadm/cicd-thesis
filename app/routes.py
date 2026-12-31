@@ -1,6 +1,5 @@
 """HTTP routes for application status and demonstration tasks."""
 
-import os
 from typing import Annotated
 from uuid import UUID
 
@@ -32,11 +31,6 @@ def get_application(
 
 @router.get("/health", response_model=HealthStatus)
 def get_health() -> HealthStatus:
-    if os.getenv("APP_READY", "true") != "true":
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Application is not ready",
-        )
     return HealthStatus(status="ok")
 
 
