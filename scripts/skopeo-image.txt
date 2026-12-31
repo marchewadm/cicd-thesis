@@ -1,1 +1,1 @@
-quay.io/skopeo/stable@sha256:78646de50bbdb79319ac6c4fbea289a5df30d3b2bc6822c8c1d0f2738d8c4517
+quay.io/skopeo/stable@sha256:497c4983a5dd1bfb85d953edabb534f6d34ddee7db19871d45a3f8eff0173281
