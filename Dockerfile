@@ -4,7 +4,7 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 
 COPY --from=uv /uv /usr/local/bin/uv
 
-WORKDIRE /app
+WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
