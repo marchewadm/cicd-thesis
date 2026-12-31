@@ -1,6 +1,7 @@
 """FastAPI application factory and Uvicorn entry point."""
 
 from fastapi import FastAPI
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Settings
 from .logging import RequestLoggingMiddleware
@@ -20,3 +21,4 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 app = create_app()
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
